@@ -49,6 +49,8 @@ type Options struct {
 	// Hidden arranca solo en la bandeja, sin abrir la ventana (inicio con Windows).
 	Hidden bool
 	Log    *slog.Logger
+	// LogLevel: ver app.Options.LogLevel.
+	LogLevel *slog.LevelVar
 }
 
 type gui struct {
@@ -87,7 +89,7 @@ func RunGUI(o Options) error {
 		return nil
 	}
 
-	a, err := app.New(app.Options{Dir: o.Dir, Log: o.Log, IdleTime: platform.IdleTime})
+	a, err := app.New(app.Options{Dir: o.Dir, Log: o.Log, LogLevel: o.LogLevel, IdleTime: platform.IdleTime})
 	if err != nil {
 		return err
 	}

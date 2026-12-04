@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/AEROGU/lanchat/internal/app"
 	"github.com/AEROGU/lanchat/internal/config"
 	"github.com/AEROGU/lanchat/internal/i18n"
 	"github.com/AEROGU/lanchat/internal/platform"
@@ -21,7 +22,6 @@ import (
 )
 
 const (
-	logFileName = "lanchat.log"
 	// maxLogSize: al superarlo, el registro anterior pasa a lanchat.log.1.
 	maxLogSize = 1 << 20
 	// updatedWait: lo máximo que la versión nueva espera a que se cierre la
@@ -68,9 +68,13 @@ func main() {
 		os.Exit(runUninstall(*dir, customDir))
 	}
 
-	level := slog.LevelInfo
+	// Info salvo que se active el registro detallado en Ajustes (la app lo
+	// cambia); con -debug, siempre Debug.
+	level := new(slog.LevelVar)
+	appLevel := level
 	if *debug {
-		level = slog.LevelDebug
+		level.Set(slog.LevelDebug)
+		appLevel = nil
 	}
 
 	if *consoleMode {
@@ -93,7 +97,7 @@ func main() {
 	log := slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: level}))
 	log.Info("iniciando", "version", version.App)
 	afterUpdate(*updatedFrom, log)
-	if err := ui.RunGUI(ui.Options{Dir: *dir, CustomDir: customDir, Hidden: *tray || *legacyTray, Log: log}); err != nil {
+	if err := ui.RunGUI(ui.Options{Dir: *dir, CustomDir: customDir, Hidden: *tray || *legacyTray, Log: log, LogLevel: appLevel}); err != nil {
 		log.Error(err.Error())
 		ui.ShowError(i18n.T("main.startFailed", "err", err))
 		os.Exit(1)
@@ -117,7 +121,7 @@ func openLog(dir string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, logFileName)
+	path := filepath.Join(dir, app.LogFileName)
 	if fi, err := os.Stat(path); err == nil && fi.Size() > maxLogSize {
 		os.Rename(path, path+".1")
 	}

@@ -28,6 +28,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,6 +55,16 @@ const (
 	progressInterval = 250 * time.Millisecond
 	// stallTimeout: una descarga sin datos durante este tiempo se da por caída.
 	stallTimeout = 30 * time.Second
+	// sendWriteTimeout: el remitente deja de enviar si el destinatario no
+	// recibe nada en este tiempo (p. ej. se cortó la red sin cerrar la
+	// conexión). Sin él la escritura queda bloqueada hasta que TCP se rinda
+	// (minutos) y la descarga no puede reintentarse mientras tanto.
+	sendWriteTimeout = 30 * time.Second
+	// busyRetryAfter: segundos que el remitente pide esperar (Retry-After)
+	// cuando todavía está cerrando un envío anterior del mismo archivo.
+	busyRetryAfter = "2"
+	// wakePoll: cada cuánto se mira si respondió al saludo (ver wakeWait).
+	wakePoll = 250 * time.Millisecond
 	// notifyTimeout limita los avisos cortos al otro equipo.
 	notifyTimeout  = 10 * time.Second
 	copyBufferSize = 256 << 10
@@ -68,9 +79,21 @@ const (
 	maxStoredError = 500
 )
 
+// wakeWait: cuánto se espera a que responda al saludo un remitente que dejó
+// de anunciarse (un teléfono con la pantalla apagada) antes de probar su
+// última dirección conocida. Variable para que las pruebas la acorten.
+var wakeWait = 5 * time.Second
+
+// defaultRetryDelays: esperas entre intentos de descargar un archivo cuando
+// falla la red o el remitente no responde (unos 70 s en total): un teléfono
+// con la pantalla apagada o que cambió de Wi-Fi suele volver en ese tiempo.
+var defaultRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+
 // Directory dice dónde está cada equipo; lo implementa discovery.Service.
 type Directory interface {
 	Peer(id string) (discovery.Peer, bool)
+	// Refresh saluda a todos para que respondan sin esperar a su próximo anuncio.
+	Refresh()
 }
 
 // OfferSender envía la oferta como mensaje de chat; lo implementa chat.Service.
@@ -88,6 +111,13 @@ type Config struct {
 	Identity *identity.Identity
 	// Previews dice si se generan miniaturas de las imágenes (nil = sí).
 	Previews func() bool
+	// RetryDelays: esperas entre intentos de descarga (nil = defaultRetryDelays;
+	// las pruebas las acortan).
+	RetryDelays []time.Duration
+	// KeepAwake, si no es nil, se llama con true cuando este equipo tiene
+	// envíos que el otro puede empezar a descargar en cualquier momento, y
+	// con false cuando ya no (Android mantiene despiertos la CPU y el Wi-Fi).
+	KeepAwake func(on bool)
 }
 
 func (s *Service) previewsEnabled() bool { return s.cfg.Previews == nil || s.cfg.Previews() }
@@ -132,6 +162,8 @@ type Service struct {
 	closed bool
 	// active son las descargas (entrantes) y envíos (salientes) en curso.
 	active map[string]*activeOp
+	// awake decide Config.KeepAwake (ver awake.go).
+	awake awakeState
 }
 
 func New(cfg Config, st *store.Store, dir Directory, sender OfferSender, log *slog.Logger) *Service {
@@ -171,6 +203,9 @@ func (s *Service) Start() {
 	for _, t := range interrupted {
 		s.setState(ctx, t.ID, store.TransferFailed, i18n.T("transfer.interrupted"))
 	}
+	if pending, err := s.store.TransfersInState(ctx, true, store.TransferOffered, store.TransferDownloading); err == nil {
+		s.seedAwake(pending)
+	}
 	s.maintain()
 	s.cleanOrphanStaging()
 	s.goSafe(func() {
@@ -196,6 +231,7 @@ func (s *Service) Stop() { s.cancel() }
 func (s *Service) Close() {
 	s.mu.Lock()
 	s.closed = true
+	s.updateAwakeLocked()
 	s.mu.Unlock()
 	s.cancel()
 	s.wg.Wait()
@@ -283,7 +319,11 @@ func (s *Service) offer(ctx context.Context, peerID string, items []Item, forwar
 	if s.previewsEnabled() {
 		addThumbs(t.Files)
 	}
-	return s.sender.SendOffer(ctx, peerID, OfferSummary(t.Files, t.TotalSize()), t, forwarded)
+	m, err := s.sender.SendOffer(ctx, peerID, OfferSummary(t.Files, t.TotalSize()), t, forwarded)
+	if err == nil {
+		s.awakeOffer(m.ID, time.Now())
+	}
+	return m, err
 }
 
 // NewStaging crea una carpeta temporal para los archivos arrastrados a la ventana.
@@ -358,24 +398,37 @@ func (s *Service) handleFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if t.State == store.TransferOffered {
-		s.setState(r.Context(), t.ID, store.TransferDownloading, "")
-	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	stop := context.AfterFunc(s.ctx, cancel) // al cerrar LanChat
 	defer stop()
+	// Cancelar no interrumpe una escritura bloqueada en una conexión muerta:
+	// vencer su plazo sí. Así un envío colgado suelta el archivo enseguida.
+	rc := http.NewResponseController(w)
+	stopDeadline := context.AfterFunc(ctx, func() { rc.SetWriteDeadline(time.Now()) })
+	defer stopDeadline()
 	// Una petición nueva del mismo archivo reemplaza a una que quedó colgada.
 	s.stopActive(t.ID)
 	op, ok := s.startActive(t.ID, cancel)
 	if !ok {
-		http.Error(w, i18n.T("transfer.inProgress"), http.StatusConflict)
+		// La anterior aún no suelta el archivo: el destinatario reintentará.
+		s.log.Debug("envío: el anterior sigue en curso", "transfer", t.ID, "file", f.Index, "remote", r.RemoteAddr)
+		w.Header().Set("Retry-After", busyRetryAfter)
+		http.Error(w, i18n.T("transfer.inProgress"), http.StatusServiceUnavailable)
 		return
 	}
 	defer func() {
 		file.Close() // antes de avisar que terminó: quien espera puede querer borrarlo
 		s.endActive(t.ID, op)
 	}()
+	s.sendStarted()
+	defer s.sendEnded()
+	if t.State == store.TransferOffered {
+		s.setState(r.Context(), t.ID, store.TransferDownloading, "")
+	}
+	start := time.Now()
+	s.log.Debug("envío: empieza", "transfer", t.ID, "file", f.Index, "name", f.Name, "size", f.Size,
+		"offset", offset, "remote", r.RemoteAddr)
 
 	h := sha256.New()
 	if _, err := io.CopyN(h, file, offset); err != nil {
@@ -394,13 +447,34 @@ func (s *Service) handleFile(w http.ResponseWriter, r *http.Request) {
 
 	prog := s.newProgress(t, doneBefore(t, f.Index)+offset)
 	src := &ctxReader{ctx: ctx, r: file}
-	dst := io.MultiWriter(w, h, prog)
-	if _, err := io.CopyBuffer(dst, src, make([]byte, copyBufferSize)); err != nil {
-		s.log.Debug("envío interrumpido", "transfer", t.ID, "file", f.Index, "err", err)
+	dst := io.MultiWriter(&deadlineWriter{ctx: ctx, w: w, rc: rc}, h, prog)
+	n, err := io.CopyBuffer(dst, src, make([]byte, copyBufferSize))
+	if err != nil {
+		s.log.Debug("envío interrumpido", "transfer", t.ID, "file", f.Index, "sent", n,
+			"took", time.Since(start).Round(time.Millisecond), "err", err, "cause", context.Cause(ctx))
 		return
 	}
 	prog.flush()
 	hd.Set(protocol.HashTrailer, hex.EncodeToString(h.Sum(nil)))
+	s.log.Debug("envío: terminado", "transfer", t.ID, "file", f.Index, "sent", n,
+		"took", time.Since(start).Round(time.Millisecond))
+}
+
+// deadlineWriter renueva el plazo de escritura antes de cada bloque: si el
+// destinatario deja de recibir, la escritura falla en sendWriteTimeout en vez
+// de quedar bloqueada.
+type deadlineWriter struct {
+	ctx context.Context
+	w   io.Writer
+	rc  *http.ResponseController
+}
+
+func (d *deadlineWriter) Write(p []byte) (int, error) {
+	d.rc.SetWriteDeadline(time.Now().Add(sendWriteTimeout))
+	if err := d.ctx.Err(); err != nil { // cancelado justo antes de renovar el plazo
+		return 0, err
+	}
+	return d.w.Write(p)
 }
 
 // handleFileDone: el destinatario confirma que el archivo llegó íntegro.
@@ -696,25 +770,20 @@ func (s *Service) download(ctx context.Context, t store.Transfer) {
 			thumbs++
 		}
 	}
+	s.log.Debug("descarga: empieza", "transfer", t.ID, "peer", t.PeerID, "files", len(t.Files),
+		"size", t.TotalSize(), "dir", t.Dir)
 	for _, f := range t.Files {
 		if f.Done {
 			prog.add(f.Size)
 			continue
 		}
-		p, ok := s.dir.Peer(t.PeerID)
-		if !ok || !p.Online {
-			s.fail(t, i18n.E("transfer.senderOffline"))
-			return
-		}
-		if !p.Compatible() {
-			s.fail(t, i18n.E("transfer.senderIncompatible"))
-			return
-		}
-		path, err := s.downloadFile(ctx, p, t, f, prog)
+		path, err := s.downloadWithRetry(ctx, t, f, prog)
 		if err != nil {
 			if ctx.Err() != nil {
+				s.log.Debug("descarga: detenida", "transfer", t.ID, "file", f.Index, "cause", context.Cause(ctx))
 				return // cancelada por el usuario o al cerrar LanChat
 			}
+			s.log.Debug("descarga: falló", "transfer", t.ID, "file", f.Index, "name", f.Name, "err", err)
 			s.fail(t, err)
 			return
 		}
@@ -734,7 +803,151 @@ func (s *Service) download(ctx context.Context, t store.Transfer) {
 		}
 	}
 	prog.flush()
+	s.log.Debug("descarga: completa", "transfer", t.ID)
 	s.setState(s.ctx, t.ID, store.TransferCompleted, "")
+}
+
+// transientError es un fallo que puede arreglarse solo (la red, un remitente
+// dormido u ocupado): la descarga se reintenta. connect: ni siquiera se
+// conectó, así que conviene probar otra dirección del remitente.
+type transientError struct {
+	err     error
+	connect bool
+}
+
+func (e transientError) Error() string { return e.err.Error() }
+func (e transientError) Unwrap() error { return e.err }
+
+func transient(err error) error { return transientError{err: err} }
+
+func isTransient(err error) bool {
+	var te transientError
+	return errors.As(err, &te)
+}
+
+func isConnectError(err error) bool {
+	var te transientError
+	return errors.As(err, &te) && te.connect
+}
+
+func (s *Service) retryDelays() []time.Duration {
+	if s.cfg.RetryDelays != nil {
+		return s.cfg.RetryDelays
+	}
+	return defaultRetryDelays
+}
+
+// downloadWithRetry descarga un archivo y, si falla por algo pasajero, lo
+// reintenta (reanudando desde el .part) con esperas cada vez más largas.
+func (s *Service) downloadWithRetry(ctx context.Context, t store.Transfer, f store.TransferFile, prog *progress) (string, error) {
+	delays := s.retryDelays()
+	for attempt := 0; ; attempt++ {
+		path, err := s.downloadAttempt(ctx, t, f, prog, attempt+1)
+		if err == nil || ctx.Err() != nil || !isTransient(err) || attempt >= len(delays) {
+			return path, err
+		}
+		s.log.Debug("descarga: se reintentará", "transfer", t.ID, "file", f.Index,
+			"attempt", attempt+1, "wait", delays[attempt], "err", err)
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(delays[attempt]):
+		}
+	}
+}
+
+// downloadAttempt prueba las direcciones conocidas del remitente: si una no
+// conecta, pasa a la siguiente.
+func (s *Service) downloadAttempt(ctx context.Context, t store.Transfer, f store.TransferFile, prog *progress, attempt int) (string, error) {
+	addrs, err := s.senderAddrs(ctx, t.PeerID)
+	if err != nil {
+		return "", err
+	}
+	var path string
+	for _, addr := range addrs {
+		start := time.Now()
+		path, err = s.downloadFile(ctx, addr, t, f, prog)
+		s.log.Debug("descarga: intento", "transfer", t.ID, "file", f.Index, "name", f.Name, "size", f.Size,
+			"attempt", attempt, "addr", addr, "took", time.Since(start).Round(time.Millisecond), "err", err)
+		if err == nil || !isConnectError(err) {
+			break
+		}
+	}
+	return path, err
+}
+
+// senderAddrs da las direcciones donde probar al remitente, la más probable
+// primero. Si el descubrimiento no lo ve conectado, antes lo saluda y espera
+// un poco a que responda: un teléfono con la pantalla apagada deja de
+// anunciarse pero suele contestar, y sus mensajes llegan aunque no se anuncie.
+func (s *Service) senderAddrs(ctx context.Context, peerID string) ([]netip.AddrPort, error) {
+	p, known := s.dir.Peer(peerID)
+	if !known || !p.Online {
+		s.log.Debug("descarga: el remitente no se anuncia; se le saluda", "peer", peerID,
+			"known", known, "lastSeen", p.LastSeen, "ip", p.IP)
+		s.dir.Refresh()
+		p, known = s.waitOnline(ctx, peerID)
+	}
+	if known && !p.Compatible() {
+		return nil, i18n.E("transfer.senderIncompatible")
+	}
+	sp, inStore, err := s.store.Peer(ctx, peerID)
+	if err != nil {
+		return nil, err
+	}
+	addrs := candidateAddrs(p, known, sp, inStore)
+	s.log.Debug("descarga: direcciones del remitente", "peer", peerID, "online", p.Online,
+		"announced", p.IP, "lastSeen", p.LastSeen, "lastContact", sp.IP, "lastContactAt", sp.LastSeen, "addrs", addrs)
+	if len(addrs) == 0 {
+		return nil, transient(i18n.E("transfer.senderOffline"))
+	}
+	return addrs, nil
+}
+
+// waitOnline espera hasta wakeWait a que el equipo vuelva a anunciarse y
+// devuelve lo último que se sabe de él.
+func (s *Service) waitOnline(ctx context.Context, peerID string) (discovery.Peer, bool) {
+	deadline := time.Now().Add(wakeWait)
+	for {
+		p, ok := s.dir.Peer(peerID)
+		if (ok && p.Online) || !time.Now().Before(deadline) {
+			return p, ok
+		}
+		select {
+		case <-ctx.Done():
+			return p, ok
+		case <-time.After(wakePoll):
+		}
+	}
+}
+
+// candidateAddrs combina la dirección que anuncia el equipo (descubrimiento)
+// con la última desde la que nos habló (sp.IP, p. ej. al llegar su oferta):
+// si cambió de IP y aún no se anunció, la segunda es la buena. Va primero la
+// más reciente. Sin anuncio no se sabe su puerto: se usa el predeterminado.
+func candidateAddrs(p discovery.Peer, known bool, sp store.Peer, inStore bool) []netip.AddrPort {
+	port := uint16(protocol.DefaultHTTPPort)
+	var announced, contact netip.AddrPort
+	if known && p.IP.IsValid() && p.HTTPPort > 0 {
+		announced = p.HTTPAddr()
+		port = uint16(p.HTTPPort)
+	}
+	if inStore {
+		if ip, err := netip.ParseAddr(sp.IP); err == nil {
+			contact = netip.AddrPortFrom(ip.Unmap(), port)
+		}
+	}
+	switch {
+	case !announced.IsValid() && !contact.IsValid():
+		return nil
+	case !announced.IsValid():
+		return []netip.AddrPort{contact}
+	case !contact.IsValid() || contact == announced:
+		return []netip.AddrPort{announced}
+	case sp.LastSeen.After(p.LastSeen):
+		return []netip.AddrPort{contact, announced}
+	}
+	return []netip.AddrPort{announced, contact}
 }
 
 func (s *Service) fail(t store.Transfer, err error) {
@@ -768,9 +981,17 @@ func partPath(t store.Transfer, f store.TransferFile) string {
 	return filepath.Join(fileDir(t, f), fmt.Sprintf("%s.%s-%d%s", name, idPrefix, f.Index, partSuffix))
 }
 
-// downloadFile descarga un archivo a su .part (reanudando si existe), verifica
-// tamaño y SHA-256, y lo renombra a su nombre final sin pisar otros archivos.
-func (s *Service) downloadFile(ctx context.Context, p discovery.Peer, t store.Transfer, f store.TransferFile, prog *progress) (string, error) {
+// downloadFile descarga un archivo de addr a su .part (reanudando si existe),
+// verifica tamaño y SHA-256, y lo renombra a su nombre final sin pisar otros
+// archivos. Los fallos pasajeros vuelven como transientError.
+func (s *Service) downloadFile(ctx context.Context, addr netip.AddrPort, t store.Transfer, f store.TransferFile, prog *progress) (_ string, err error) {
+	// Lo que se sumó al progreso se descuenta si falla: el reintento lo vuelve a sumar.
+	var counted int64
+	defer func() {
+		if err != nil && counted != 0 {
+			prog.add(-counted)
+		}
+	}()
 	if err := os.MkdirAll(fileDir(t, f), 0o700); err != nil {
 		return "", err
 	}
@@ -808,7 +1029,7 @@ func (s *Service) downloadFile(ctx context.Context, p discovery.Peer, t store.Tr
 		return "", err
 	}
 	req, err := http.NewRequestWithContext(pctx, http.MethodGet,
-		"https://"+p.HTTPAddr().String()+protocol.PathFile(t.ID, f.Index), nil)
+		"https://"+addr.String()+protocol.PathFile(t.ID, f.Index), nil)
 	if err != nil {
 		return "", err
 	}
@@ -818,9 +1039,13 @@ func (s *Service) downloadFile(ctx context.Context, p discovery.Peer, t store.Tr
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return "", i18n.E("transfer.connectFailed", "err", err)
+		// Incluye no recibir respuesta a tiempo: el remitente puede estar
+		// dormido o con otra IP.
+		return "", transientError{err: i18n.E("transfer.connectFailed", "err", err), connect: true}
 	}
 	defer resp.Body.Close()
+	s.log.Debug("descarga: respuesta", "transfer", t.ID, "file", f.Index, "addr", addr,
+		"status", resp.StatusCode, "offset", offset)
 
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -838,25 +1063,32 @@ func (s *Service) downloadFile(ctx context.Context, p discovery.Peer, t store.Tr
 	case http.StatusGone, http.StatusNotFound:
 		return "", goneError{resp.StatusCode, readError(resp)}
 	default:
-		return "", i18n.E("transfer.senderSaid", "msg", readError(resp))
+		err := i18n.E("transfer.senderSaid", "msg", readError(resp))
+		// Ocupado (p. ej. aún cierra un envío anterior del mismo archivo).
+		if resp.StatusCode == http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "" {
+			return "", transient(err)
+		}
+		return "", err
 	}
 	if _, err := out.Seek(offset, io.SeekStart); err != nil {
 		return "", err
 	}
 	prog.add(offset)
+	counted = offset
 
 	stall := time.AfterFunc(stallTimeout, func() { fcancel(errStalled) })
 	defer stall.Stop()
 	body := &activityReader{r: resp.Body, onRead: func() { stall.Reset(stallTimeout) }}
 	n, err := io.CopyBuffer(io.MultiWriter(out, h, prog), body, make([]byte, copyBufferSize))
+	counted += n
 	if err != nil {
 		if errors.Is(context.Cause(fctx), errStalled) {
-			return "", errStalled
+			return "", transient(errStalled)
 		}
-		return "", i18n.E("transfer.cut", "err", err)
+		return "", transient(i18n.E("transfer.cut", "err", err))
 	}
 	if offset+n != f.Size {
-		return "", i18n.E("transfer.short", "got", humanSize(offset+n), "size", humanSize(f.Size))
+		return "", transient(i18n.E("transfer.short", "got", humanSize(offset+n), "size", humanSize(f.Size)))
 	}
 	if want := resp.Trailer.Get(protocol.HashTrailer); !strings.EqualFold(want, hex.EncodeToString(h.Sum(nil))) {
 		out.Close()
@@ -919,41 +1151,61 @@ func (s *Service) notifyState(t store.Transfer, state string) {
 	s.goSafe(func() { s.notify(t, protocol.PathTransferState(t.ID), body) })
 }
 
-// notify hace un POST corto al otro equipo; si no está, el aviso se pierde
-// (lo descubrirá con un 410 o al caducar la oferta).
+// notify hace un POST corto al otro equipo, en la dirección que anuncia o en
+// la última desde la que habló (aunque no se esté anunciando: un teléfono con
+// la pantalla apagada suele responder igual). Si no contesta, el aviso se
+// pierde (lo descubrirá con un 410 o al caducar la oferta).
 func (s *Service) notify(t store.Transfer, path string, body []byte) {
-	p, ok := s.dir.Peer(t.PeerID)
-	if !ok || !p.Online || !p.Compatible() {
+	p, known := s.dir.Peer(t.PeerID)
+	if known && !p.Compatible() {
+		return
+	}
+	sp, inStore, err := s.store.Peer(s.ctx, t.PeerID)
+	if err != nil {
 		return
 	}
 	if body == nil {
 		body = []byte("{}")
 	}
+	for _, addr := range candidateAddrs(p, known, sp, inStore) {
+		err := s.post(t, addr, path, body)
+		s.log.Debug("avisando al otro equipo", "transfer", t.ID, "path", path, "addr", addr, "err", err)
+		if err == nil {
+			return
+		}
+	}
+}
+
+func (s *Service) post(t store.Transfer, addr netip.AddrPort, path string, body []byte) error {
 	ctx, cancel := context.WithTimeout(s.ctx, notifyTimeout)
 	defer cancel()
 	pctx, err := peer.ContextFor(ctx, s.store, t.PeerID)
 	if err != nil {
-		return
+		return err
 	}
-	req, err := http.NewRequestWithContext(pctx, http.MethodPost, "https://"+p.HTTPAddr().String()+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(pctx, http.MethodPost, "https://"+addr.String()+path, bytes.NewReader(body))
 	if err != nil {
-		return
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(protocol.TokenHeader, t.Token)
 	resp, err := s.client.Do(req)
 	if err != nil {
-		s.log.Debug("avisando al otro equipo", "transfer", t.ID, "path", path, "err", err)
-		return
+		return err
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
 	resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return errors.New(resp.Status)
+	}
+	return nil
 }
 
 // ---------- Mantenimiento ----------
 
 // maintain marca como caducadas las ofertas vencidas.
 func (s *Service) maintain() {
+	s.pruneAwake()
 	for _, outgoing := range []bool{true, false} {
 		ts, err := s.store.TransfersInState(s.ctx, outgoing,
 			store.TransferOffered, store.TransferDownloading, store.TransferFailed)
@@ -1013,7 +1265,11 @@ func (s *Service) setState(ctx context.Context, id string, st store.TransferStat
 		}
 		return
 	}
+	s.log.Debug("transferencia: estado", "id", id, "state", st, "err", errMsg)
 	if t, ok, err := s.store.Transfer(ctx, id); err == nil && ok {
+		if t.Outgoing && t.State.Final() {
+			s.awakeForget(id)
+		}
 		s.emitChanged(t)
 	}
 }

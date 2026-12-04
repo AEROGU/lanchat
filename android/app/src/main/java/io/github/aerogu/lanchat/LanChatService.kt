@@ -25,6 +25,7 @@ class LanChatService : Service() {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var networks: LocalNetworks? = null
     private var screen: ScreenIdle? = null
+    private var host: LanChatHost? = null
     private var destroyed = false
 
     override fun onCreate() {
@@ -56,6 +57,7 @@ class LanChatService : Service() {
 
         result = null
         val host = LanChatHost(applicationContext, screen)
+        this.host = host
         val dataDir = filesDir.absolutePath
         val name = deviceName()
         val downloads = downloadDir()
@@ -86,9 +88,11 @@ class LanChatService : Service() {
         screen?.stop()
         multicastLock?.release()
         val context = applicationContext
+        val host = host
         // Stop espera a que el núcleo se despida de la red: fuera del hilo principal.
         core.execute {
             runCatching { Mobile.stop() }.onFailure { Log.w(TAG, "al detener", it) }
+            host?.release()
             // Por si un aviso de no leídos volvió a poner el aviso fijo mientras se detenía.
             if (!running) NotificationManagerCompat.from(context).cancel(Notifications.SERVICE_ID)
         }

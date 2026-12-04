@@ -419,6 +419,11 @@ func (s *Service) NetworksChanged() {
 	s.requestRefresh()
 }
 
+// Refresh saluda ya a todos (broadcast y, por unicast, a los conocidos): los
+// que responden se ven al momento con su IP actual, sin esperar a su próximo
+// anuncio. Lo usa una descarga cuando el remitente no se anuncia.
+func (s *Service) Refresh() { s.requestRefresh() }
+
 // requestRefresh pide a Run resolver los equipos manuales y saludar a todos.
 func (s *Service) requestRefresh() {
 	select {
@@ -426,6 +431,9 @@ func (s *Service) requestRefresh() {
 	default: // ya hay una actualización pendiente
 	}
 }
+
+// Networks son las redes IPv4 de este equipo (para el registro).
+func (s *Service) Networks() []netip.Prefix { return s.nets() }
 
 // nets son las redes IPv4 de este equipo (ver Config.LocalNets).
 func (s *Service) nets() []netip.Prefix {

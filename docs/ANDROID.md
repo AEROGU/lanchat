@@ -415,3 +415,13 @@ antes de instalar el firmado: Android no deja cambiar la firma de una app.
   en Android no hace falta permiso especial para puertos mayores a 1024.
 - Los mensajes no se pierden si Android pausa la app: el remitente los
   reintenta y llegan al volver.
+- Los archivos no: los **descarga el otro equipo conectándose al teléfono**.
+  Por eso, mientras haya archivos ofrecidos (hasta 15 min después de
+  ofrecerlos) o enviándose, la app mantiene despiertos la CPU y el Wi-Fi
+  (`KeepAwake.kt`, lo decide `transfer/awake.go`), y quien descarga reintenta
+  durante algo más de un minuto y prueba también la última IP desde la que
+  le habló el teléfono. En OPPO/ColorOS, Xiaomi y similares además hay que
+  permitir la actividad en segundo plano (Ajustes > Segundo plano).
+- **Diagnóstico**: Ajustes > "Registro detallado" anota en `lanchat.log` los
+  envíos, descargas y equipos que aparecen o desaparecen; "Compartir el
+  registro" lo saca del teléfono (está en la carpeta privada de la app).

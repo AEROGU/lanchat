@@ -186,6 +186,12 @@ var migrations = [][]string{
 		// se muestra body).
 		`ALTER TABLE messages ADD COLUMN notice TEXT NOT NULL DEFAULT ''`,
 	},
+	{
+		// last_error: el último error de la transferencia. A diferencia de
+		// error (lo que muestra la tarjeta), no se borra al cancelar, caducar ni
+		// reintentar: queda para diagnosticar después qué falló.
+		`ALTER TABLE transfers ADD COLUMN last_error TEXT NOT NULL DEFAULT ''`,
+	},
 }
 
 // busyTimeout: espera máxima de una escritura si la base está ocupada.

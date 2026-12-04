@@ -20,6 +20,7 @@ import java.io.File
  */
 class LanChatHost(private val context: Context, private val screen: ScreenIdle) : Host {
     private val main = Handler(Looper.getMainLooper())
+    private val awake = KeepAwake(context)
 
     override fun notify(title: String, body: String, chat: String) =
         Notifications.message(context, title, body, chat)
@@ -27,6 +28,11 @@ class LanChatHost(private val context: Context, private val screen: ScreenIdle) 
     override fun unreadChanged(total: Long) = Notifications.updateService(context, total.toInt())
 
     override fun idleSeconds() = screen.idleSeconds()
+
+    override fun keepAwake(on: Boolean) = awake.set(on)
+
+    /** Suelta la CPU y el Wi-Fi al detener el servicio, por si quedaron tomados. */
+    fun release() = awake.set(false)
 
     override fun openFile(path: String) {
         val file = File(path)

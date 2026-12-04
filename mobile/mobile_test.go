@@ -29,6 +29,7 @@ func (h *fakeHost) IdleSeconds() int                { return 0 }
 func (h *fakeHost) InstallUpdate(string) error      { return nil }
 func (h *fakeHost) NotifyUpdate(string, string)     {}
 func (h *fakeHost) LanguageChanged(string)          {}
+func (h *fakeHost) KeepAwake(bool)                  {}
 func (h *fakeHost) UnreadChanged(total int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

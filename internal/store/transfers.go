@@ -70,8 +70,11 @@ type Transfer struct {
 	Token     string
 	ExpiresAt time.Time
 	// Dir: entrante, la carpeta donde se guardan los archivos.
-	Dir       string
-	Error     string
+	Dir   string
+	Error string
+	// LastError es el último error que tuvo, aunque después se cancelara,
+	// caducara o se reintentara (Error se borra); sirve para diagnosticar.
+	LastError string
 	UpdatedAt time.Time
 	Files     []TransferFile
 }
@@ -103,7 +106,7 @@ func insertTransfer(ctx context.Context, tx *sql.Tx, t Transfer) error {
 	return nil
 }
 
-const transferColumns = `id, peer_id, outgoing, state, token, expires_at, dir, error, updated_at`
+const transferColumns = `id, peer_id, outgoing, state, token, expires_at, dir, error, last_error, updated_at`
 
 // Transfer devuelve una transferencia con sus archivos.
 func (s *Store) Transfer(ctx context.Context, id string) (Transfer, bool, error) {
@@ -144,8 +147,9 @@ func (s *Store) TransfersInState(ctx context.Context, outgoing bool, states ...T
 
 // SetTransferState cambia el estado (y el mensaje de error, vacío si no hay).
 func (s *Store) SetTransferState(ctx context.Context, id string, state TransferState, errMsg string) error {
-	return s.execOne(ctx, `UPDATE transfers SET state = ?, error = ?, updated_at = ? WHERE id = ?`,
-		state, errMsg, time.Now().UnixMilli(), id)
+	return s.execOne(ctx, `UPDATE transfers SET state = ?, error = ?,
+		last_error = CASE WHEN ? = '' THEN last_error ELSE ? END, updated_at = ? WHERE id = ?`,
+		state, errMsg, errMsg, errMsg, time.Now().UnixMilli(), id)
 }
 
 func (s *Store) SetTransferDir(ctx context.Context, id, dir string) error {
@@ -238,7 +242,7 @@ func (s *Store) queryTransfers(ctx context.Context, q string, args ...any) ([]Tr
 		var t Transfer
 		var expires, updated int64
 		if err := rows.Scan(&t.ID, &t.PeerID, &t.Outgoing, &t.State, &t.Token, &expires,
-			&t.Dir, &t.Error, &updated); err != nil {
+			&t.Dir, &t.Error, &t.LastError, &updated); err != nil {
 			rows.Close()
 			return nil, err
 		}

@@ -48,6 +48,8 @@ type fakeBackend struct {
 	autoUpdate  bool
 	language    string
 	photo       []byte // foto de perfil propia (nil = sin foto)
+	detailedLog bool
+	logPath     string
 }
 
 var testContact = app.Contact{ID: "c1", Hostname: "PC-ANA", IP: "192.168.1.30", Online: true}
@@ -55,7 +57,8 @@ var testContact = app.Contact{ID: "c1", Hostname: "PC-ANA", IP: "192.168.1.30", 
 func (f *fakeBackend) Self() app.Self {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	s := app.Self{ID: "yo", Name: f.name, Hostname: "PC-YO", Status: f.status, AutoUpdate: f.autoUpdate, Language: f.language}
+	s := app.Self{ID: "yo", Name: f.name, Hostname: "PC-YO", Status: f.status, AutoUpdate: f.autoUpdate, Language: f.language,
+		DetailedLog: f.detailedLog}
 	if f.photo != nil {
 		s.Photo = protocol.PhotoID(f.photo)
 	}
@@ -689,7 +692,18 @@ func TestSendManyRoute(t *testing.T) {
 }
 func (f *fakeBackend) SetReadReceipts(bool) error { return nil }
 func (f *fakeBackend) SetPreviews(bool) error     { return nil }
-func (f *fakeBackend) SetHideOffline(bool) error  { return nil }
+func (f *fakeBackend) SetDetailedLog(on bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.detailedLog = on
+	return nil
+}
+func (f *fakeBackend) LogPath() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.logPath
+}
+func (f *fakeBackend) SetHideOffline(bool) error { return nil }
 func (f *fakeBackend) SetAutoUpdate(on bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

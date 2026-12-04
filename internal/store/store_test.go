@@ -216,6 +216,16 @@ func TestTransfers(t *testing.T) {
 	if err != nil || len(byID) != 1 || byID["o1"].State != TransferDownloading {
 		t.Errorf("TransfersByID = %+v, %v", byID, err)
 	}
+	// El último error queda aunque después se cancele (Error se borra).
+	if err := s.SetTransferState(ctx, "o1", TransferFailed, "sin conexión"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTransferState(ctx, "o1", TransferCanceled, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := s.Transfer(ctx, "o1"); err != nil || got.Error != "" || got.LastError != "sin conexión" {
+		t.Errorf("Error = %q, LastError = %q, %v", got.Error, got.LastError, err)
+	}
 	if err := s.SetTransferState(ctx, "nada", TransferCanceled, ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("estado de una transferencia inexistente: %v", err)
 	}

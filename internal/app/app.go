@@ -33,6 +33,10 @@ import (
 	"github.com/AEROGU/lanchat/internal/version"
 )
 
+// LogFileName es el registro, dentro de la carpeta de datos (lo abren
+// cmd/lanchat y mobile).
+const LogFileName = "lanchat.log"
+
 const (
 	dbFileName = "lanchat.db"
 	// stagingDirName guarda copias temporales de archivos arrastrados a la ventana.
@@ -52,6 +56,9 @@ type Options struct {
 	// Hostname vacío = el del sistema.
 	Hostname string
 	Log      *slog.Logger
+	// LogLevel, si no es nil, es el nivel del handler de Log: la app lo pone en
+	// Debug o Info según el ajuste "registro detallado" (Config.DetailedLog).
+	LogLevel *slog.LevelVar
 	// HTTPAddr y Tune permiten a las pruebas usar loopback y puertos libres.
 	HTTPAddr string
 	Tune     func(*discovery.Config)
@@ -68,12 +75,16 @@ type Options struct {
 	// SystemLanguages son los idiomas del sistema en orden de preferencia
 	// (nil = i18n.System(); Android los informa la app).
 	SystemLanguages []string
+	// KeepAwake, si no es nil, pide mantener despiertos la CPU y el Wi-Fi
+	// mientras haya envíos de archivos pendientes (ver transfer.Config.KeepAwake).
+	KeepAwake func(on bool)
 }
 
 type App struct {
 	dir      string
 	host     string
 	log      *slog.Logger
+	logLevel *slog.LevelVar
 	store    *store.Store
 	srv      *peer.Server
 	disc     *discovery.Service
@@ -184,6 +195,7 @@ func New(o Options) (a *App, err error) {
 		dir:         o.Dir,
 		host:        o.Hostname,
 		log:         o.Log,
+		logLevel:    o.LogLevel,
 		store:       st,
 		srv:         srv,
 		disc:        disc,
@@ -205,12 +217,43 @@ func New(o Options) (a *App, err error) {
 		DownloadDir: a.configuredDownloadDir,
 		Identity:    id,
 		Previews:    a.previewsEnabled,
+		KeepAwake:   o.KeepAwake,
 	}, st, disc, ch, o.Log)
 	ch.SetPreviews(a.previewsEnabled)
 	ch.SetDiscardFiles(a.transfer.Discard)
 	a.transfer.Register(srv)
+	a.applyLogLevel(cfg.DetailedLog)
 	return a, nil
 }
+
+// applyLogLevel pone el registro en Debug (detallado) o Info.
+func (a *App) applyLogLevel(detailed bool) {
+	if a.logLevel == nil {
+		return
+	}
+	if detailed {
+		a.logLevel.Set(slog.LevelDebug)
+	} else {
+		a.logLevel.Set(slog.LevelInfo)
+	}
+}
+
+// SetDetailedLog activa o desactiva el registro detallado (ver
+// Config.DetailedLog). Se aplica al momento, sin reiniciar.
+func (a *App) SetDetailedLog(enabled bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cfg.DetailedLog = enabled
+	if err := a.cfg.Save(a.dir); err != nil {
+		return err
+	}
+	a.log.Info("registro detallado", "on", enabled)
+	a.applyLogLevel(enabled)
+	return nil
+}
+
+// LogPath es la ruta de lanchat.log.
+func (a *App) LogPath() string { return filepath.Join(a.dir, LogFileName) }
 
 // Events entrega discovery.Event, chat.Event, transfer.Event y SelfChanged.
 // Debe leerse hasta que se cierre.
@@ -238,6 +281,8 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}()
 
+	a.log.Debug("en marcha", "host", a.host, "http", a.srv.Port(), "udp", a.disc.LocalPort(),
+		"redes", a.disc.Networks())
 	discErr := make(chan error, 1)
 	go func() { discErr <- a.disc.Run(ctx) }()
 	idleDone := make(chan struct{})
@@ -252,6 +297,8 @@ func (a *App) Run(ctx context.Context) error {
 		a.gossipLoop(ctx, &gossipWG)
 	}()
 	for ev := range a.disc.Events() {
+		a.log.Debug("equipo", "event", ev.Type, "peer", ev.Peer.ID, "host", ev.Peer.Hostname,
+			"ip", ev.Peer.IP, "http", ev.Peer.HTTPPort, "protocol", ev.Peer.Protocol)
 		a.onPeer(ev)
 		a.syncPhoto(ctx, &gossipWG, ev.Peer)
 		if ev.Type == discovery.PeerOnline {
@@ -318,6 +365,8 @@ type Self struct {
 	RecentEmoji []string
 	// AutoUpdate: buscar versiones nuevas por cuenta propia.
 	AutoUpdate bool
+	// DetailedLog: lanchat.log anota los detalles para diagnosticar.
+	DetailedLog bool
 	// Fingerprint es la huella de la identidad TLS de este equipo.
 	Fingerprint string
 	// Photo identifica la foto de perfil (protocol.PhotoID; vacío = sin foto).
@@ -341,6 +390,7 @@ func (a *App) Self() Self {
 		CollapsedGroups: slices.Clone(a.cfg.CollapsedGroups),
 		RecentEmoji:     slices.Clone(a.cfg.RecentEmoji),
 		AutoUpdate:      !a.cfg.NoAutoUpdate,
+		DetailedLog:     a.cfg.DetailedLog,
 		Fingerprint:     a.identity.Fingerprint,
 		Photo:           a.photos.get(a.cfg.ID),
 		Language:        a.cfg.Language,

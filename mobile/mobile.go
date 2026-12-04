@@ -29,7 +29,6 @@ import (
 )
 
 const (
-	logFileName = "lanchat.log"
 	// maxLogSize: al superarlo, el registro anterior pasa a lanchat.log.1.
 	maxLogSize = 1 << 20
 	// stopTimeout: espera máxima a las peticiones en curso al detener.
@@ -69,6 +68,11 @@ type Host interface {
 	// LanguageChanged avisa que el usuario eligió otro idioma en Ajustes
 	// ("" = el del sistema), para los textos de Android.
 	LanguageChanged(language string)
+	// KeepAwake pide (true) o libera (false) mantener despiertos la CPU y el
+	// Wi-Fi: hay archivos ofrecidos que el otro equipo puede empezar a
+	// descargar, o se están enviando. Con la pantalla apagada, sin esto el
+	// teléfono no responde a la descarga.
+	KeepAwake(on bool)
 }
 
 var (
@@ -117,7 +121,9 @@ func Start(dataDir, deviceName, downloadDir, languages, chosen string, host Host
 	if err != nil {
 		return "", err
 	}
-	log := slog.New(slog.NewTextHandler(logFile, nil))
+	// Info salvo que se active el registro detallado en Ajustes (la app lo cambia).
+	level := new(slog.LevelVar)
+	log := slog.New(slog.NewTextHandler(logFile, &slog.HandlerOptions{Level: level}))
 	log.Info("iniciando", "version", version.App, "plataforma", "android", "redes", currentNetworks())
 
 	var sysLangs []string
@@ -125,8 +131,9 @@ func Start(dataDir, deviceName, downloadDir, languages, chosen string, host Host
 		sysLangs = strings.Split(languages, ",")
 	}
 	a, err := app.New(app.Options{
-		Dir: dataDir, Hostname: deviceName, Log: log, LocalNets: currentNetworks, SystemLanguages: sysLangs,
-		IdleTime: func() (time.Duration, error) { return time.Duration(host.IdleSeconds()) * time.Second, nil },
+		Dir: dataDir, Hostname: deviceName, Log: log, LogLevel: level, LocalNets: currentNetworks, SystemLanguages: sysLangs,
+		IdleTime:  func() (time.Duration, error) { return time.Duration(host.IdleSeconds()) * time.Second, nil },
+		KeepAwake: host.KeepAwake,
 	})
 	if err != nil {
 		logFile.Close()
@@ -246,7 +253,7 @@ func Version() string {
 
 // openLog abre lanchat.log para agregar; si creció demasiado, lo rota.
 func openLog(dir string) (*os.File, error) {
-	path := filepath.Join(dir, logFileName)
+	path := filepath.Join(dir, app.LogFileName)
 	if fi, err := os.Stat(path); err == nil && fi.Size() > maxLogSize {
 		os.Rename(path, path+".1")
 	}

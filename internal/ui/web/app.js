@@ -150,6 +150,8 @@ const api = {
   readReceipts: (enabled) => request("POST", "/api/read-receipts", { enabled }),
   language: (language) => request("POST", "/api/language", { language }),
   previews: (enabled) => request("POST", "/api/previews", { enabled }),
+  detailedLog: (enabled) => request("POST", "/api/detailed-log", { enabled }),
+  openLog: () => request("POST", "/api/log/open", {}),
   hideOffline: (hide) => request("POST", "/api/hide-offline", { hide }),
   collapsedGroups: (list) => request("POST", "/api/collapsed-groups", { list }),
   recentEmoji: (list) => request("POST", "/api/recent-emoji", { list }),
@@ -2607,6 +2609,9 @@ function openSettings() {
   $("download-input").value = state.downloadDir;
   $("receipts-input").checked = state.self.readReceipts;
   $("previews-input").checked = state.self.previews;
+  $("detailed-log-input").checked = state.self.detailedLog;
+  // En Android el registro está en la carpeta privada de la app: se comparte.
+  $("log-open-btn").textContent = t(state.mobile ? "log.share" : "log.open");
   $("thumbs-usage").textContent = "";
   $("thumbs-clear-btn").disabled = true;
   api.thumbsUsage().then(renderThumbsUsage).catch(() => {});
@@ -2831,6 +2836,24 @@ async function togglePreviews() {
     renderMessages({ keepScroll: true });
   } catch (e) {
     input.checked = state.self.previews;
+    settingsError(e);
+  }
+}
+
+async function toggleDetailedLog() {
+  const input = $("detailed-log-input");
+  try {
+    state.self = await api.detailedLog(input.checked);
+  } catch (e) {
+    input.checked = state.self.detailedLog;
+    settingsError(e);
+  }
+}
+
+async function openLog() {
+  try {
+    await api.openLog();
+  } catch (e) {
     settingsError(e);
   }
 }
@@ -3736,6 +3759,8 @@ function bind() {
   });
   $("receipts-input").addEventListener("change", toggleReceipts);
   $("previews-input").addEventListener("change", togglePreviews);
+  $("detailed-log-input").addEventListener("change", toggleDetailedLog);
+  $("log-open-btn").addEventListener("click", openLog);
   $("update-btn").addEventListener("click", updateButton);
   $("autoupdate-input").addEventListener("change", toggleAutoUpdate);
   $("thumbs-clear-btn").addEventListener("click", clearThumbs);

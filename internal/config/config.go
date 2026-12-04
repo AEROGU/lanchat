@@ -53,6 +53,10 @@ type Config struct {
 	NoAutoUpdate bool `json:"no_auto_update,omitempty"`
 	// Language es el idioma elegido en Ajustes (i18n; "" = el del sistema).
 	Language string `json:"language,omitempty"`
+	// DetailedLog: lanchat.log anota también los detalles para diagnosticar
+	// (descargas, envíos, equipos que aparecen y desaparecen…). Apagado por
+	// defecto: solo arranques, avisos y errores.
+	DetailedLog bool `json:"detailed_log,omitempty"`
 }
 
 // DefaultDir devuelve %APPDATA%\LanChat (o su equivalente en otros sistemas).

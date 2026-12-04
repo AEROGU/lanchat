@@ -84,6 +84,8 @@ type Backend interface {
 	SetAutoAway(enabled bool) error
 	SetReadReceipts(enabled bool) error
 	SetPreviews(enabled bool) error
+	SetDetailedLog(enabled bool) error
+	LogPath() string
 	SetHideOffline(hide bool) error
 	SetAutoUpdate(enabled bool) error
 	SetLanguage(code string) (string, error)
@@ -311,6 +313,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/status", s.handleStatus)
 	mux.HandleFunc("POST /api/read-receipts", s.handleReadReceipts)
 	mux.HandleFunc("POST /api/previews", s.handlePreviews)
+	mux.HandleFunc("POST /api/detailed-log", s.handleDetailedLog)
+	mux.HandleFunc("POST /api/log/open", s.handleOpenLog)
 	mux.HandleFunc("POST /api/hide-offline", s.handleHideOffline)
 	mux.HandleFunc("GET /api/update", s.handleUpdateState)
 	mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)

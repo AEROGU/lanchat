@@ -61,6 +61,8 @@ type selfJSON struct {
 	Previews bool `json:"previews"`
 	// HideOffline: la lista de contactos oculta a los desconectados.
 	HideOffline bool `json:"hideOffline"`
+	// DetailedLog: lanchat.log anota los detalles para diagnosticar.
+	DetailedLog bool `json:"detailedLog"`
 	// CollapsedGroups son los grupos plegados en la lista de contactos.
 	CollapsedGroups []string `json:"collapsedGroups"`
 	// RecentEmoji son los últimos emojis usados, el más reciente primero.
@@ -80,7 +82,7 @@ func toSelfJSON(s app.Self) selfJSON {
 		AppName: version.Name, Copyright: version.Copyright, License: i18n.T("about.license"),
 		LicenseName: version.LicenseName, Repository: version.Repository,
 		Status: s.Status, StatusText: s.StatusText, Idle: s.Idle, AutoAway: s.AutoAwayEnabled,
-		ReadReceipts: s.ReadReceipts, Previews: s.Previews, HideOffline: s.HideOffline,
+		ReadReceipts: s.ReadReceipts, Previews: s.Previews, HideOffline: s.HideOffline, DetailedLog: s.DetailedLog,
 		CollapsedGroups: nonNil(s.CollapsedGroups), RecentEmoji: nonNil(s.RecentEmoji),
 		Fingerprint: identity.Format(s.Fingerprint),
 		Photo:       s.Photo, Language: s.Language, Lang: s.Lang,

@@ -23,7 +23,10 @@ import (
 )
 
 const (
-	dialTimeout       = 3 * time.Second
+	dialTimeout = 3 * time.Second
+	// streamDialTimeout: para descargas, más margen para conectar (TLS
+	// incluido): un teléfono que despierta del ahorro de Wi-Fi tarda en responder.
+	streamDialTimeout = 10 * time.Second
 	readHeaderTimeout = 10 * time.Second
 	idleTimeout       = 60 * time.Second
 	// requestTimeout limita las peticiones cortas (mensajes, avisos, listas).
@@ -112,22 +115,23 @@ func WithFingerprint(ctx context.Context, fp string) context.Context {
 // NewClient devuelve un cliente HTTPS con tiempos de espera pensados para una
 // LAN. Su límite total no sirve para descargas: para eso, NewStreamClient.
 func NewClient(id *identity.Identity) *http.Client {
-	return &http.Client{Timeout: requestTimeout, Transport: transport(id)}
+	return &http.Client{Timeout: requestTimeout, Transport: transport(id, dialTimeout)}
 }
 
 // NewStreamClient es para descargas largas: sin límite de tiempo total (cada
 // descarga controla por su cuenta si se traba), pero sí para conectar y para
 // recibir la respuesta.
 func NewStreamClient(id *identity.Identity) *http.Client {
-	t := transport(id)
+	t := transport(id, streamDialTimeout)
 	t.ResponseHeaderTimeout = responseHeaderTimeout
 	return &http.Client{Transport: t}
 }
 
-// transport conecta con TLS y comprueba la huella esperada en cada conexión.
-// Sin conexiones reutilizadas: una conexión verificada para un equipo no debe
-// servir para otro que tomó su IP.
-func transport(id *identity.Identity) *http.Transport {
+// transport conecta con TLS y comprueba la huella esperada en cada conexión;
+// dial limita la conexión con el handshake TLS incluido. Sin conexiones
+// reutilizadas: una conexión verificada para un equipo no debe servir para
+// otro que tomó su IP.
+func transport(id *identity.Identity, dial time.Duration) *http.Transport {
 	return &http.Transport{
 		DisableKeepAlives: true,
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -136,7 +140,7 @@ func transport(id *identity.Identity) *http.Transport {
 				return nil, errNoFingerprint
 			}
 			d := tls.Dialer{
-				NetDialer: &net.Dialer{Timeout: dialTimeout},
+				NetDialer: &net.Dialer{Timeout: dial},
 				Config: &tls.Config{
 					Certificates: []tls.Certificate{id.Cert},
 					MinVersion:   tls.VersionTLS13,
