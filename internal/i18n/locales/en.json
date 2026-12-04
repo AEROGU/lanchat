@@ -210,6 +210,7 @@
   "privacy.exportDownloads": "On this device the copy is downloaded",
   "privacy.tooManyCopies": "Too many copies in {dir}",
   "server.badHost": "Host not allowed",
+  "server.badLink": "That link can't be opened: only http and https addresses",
   "server.linkExpired": "Expired link: open LanChat from the tray icon",
   "server.unauthorized": "Not authorized: open LanChat from the tray icon",
   "server.badOrigin": "Origin not allowed",

@@ -20,6 +20,7 @@
   --warn-text: #8a5a00;
   --selected: #e8efff;
   --quote-bg: rgba(0, 0, 0, 0.05);
+  --link: #1d4ed8;
   --btn-bg: #eef1f5;
   --btn-hover: #e1e5eb;
   --btn-border: #cfd5dd;
@@ -38,6 +39,7 @@
     --bubble-out: #1e3a70;
     --selected: #23324f;
     --quote-bg: rgba(255, 255, 255, 0.07);
+    --link: #93c5fd;
     --btn-bg: #2b3036;
     --btn-hover: #363c44;
     --btn-border: #444b54;
@@ -329,6 +331,13 @@ body.mobile .desktop-only { display: none !important; }
   align-self: flex-start;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Enlaces de los mensajes: se abren en el navegador predeterminado. */
+.msg a.link {
+  color: var(--link);
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .msg.out {

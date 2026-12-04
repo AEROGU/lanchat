@@ -210,6 +210,7 @@
   "privacy.exportDownloads": "En este equipo la copia se descarga",
   "privacy.tooManyCopies": "Demasiadas copias en {dir}",
   "server.badHost": "Host no permitido",
+  "server.badLink": "Ese enlace no se puede abrir: solo direcciones http y https",
   "server.linkExpired": "Enlace caducado: abre LanChat desde el icono de la bandeja",
   "server.unauthorized": "No autorizado: abre LanChat desde el icono de la bandeja",
   "server.badOrigin": "Origen no permitido",

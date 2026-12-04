@@ -275,6 +275,16 @@ window.lanchatOpen = (id) => {
   if (state.contacts.has(id) || state.rooms.has(roomId(id))) openChat(id);
 };
 
+// En Windows, la ventana que se abre al hacer clic en una notificación trae
+// la conversación en la dirección (#open=…).
+{
+  const open = new URLSearchParams(location.hash.slice(1)).get("open");
+  if (open) {
+    pendingOpen = open;
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+}
+
 // sortedContacts: los de la lista, como en WhatsApp: arriba quien escribió o
 // recibió algo más recientemente; los que no tienen mensajes, después (primero
 // los conectados, luego por nombre). Los quitados siguen en state.contacts
@@ -935,8 +945,61 @@ function messageElement(m) {
   }
   if (m.forwarded) div.append(forwardedTag());
   if (m.reply) div.append(quoteElement(m.reply));
-  div.append(document.createTextNode(m.body), metaElement(m));
+  div.append(...linkified(m.body), metaElement(m));
   return withActions(div, m);
+}
+
+// LINK_RE encuentra direcciones web en el texto: con http(s):// o que empiezan
+// con "www.".
+const LINK_RE = /\b(?:https?:\/\/|www\.)[^\s<>"]+/gi;
+
+// linkified parte el texto en nodos: el texto tal cual y cada dirección web
+// como enlace que se abre en el navegador predeterminado.
+function linkified(text) {
+  const nodes = [];
+  let last = 0;
+  for (const match of text.matchAll(LINK_RE)) {
+    const link = trimLink(match[0]);
+    const start = match.index;
+    if (start > last) nodes.push(document.createTextNode(text.slice(last, start)));
+    nodes.push(linkElement(link));
+    last = start + link.length;
+  }
+  if (last < text.length) nodes.push(document.createTextNode(text.slice(last)));
+  return nodes;
+}
+
+// trimLink quita lo que suele seguir a una dirección sin ser parte de ella:
+// la puntuación del final y el paréntesis que cierra uno abierto antes.
+function trimLink(link) {
+  for (;;) {
+    const end = link.at(-1);
+    if (/[.,;:!?'"*»”’]/.test(end)) {
+      link = link.slice(0, -1);
+    } else if (end === ")" && link.split("(").length < link.split(")").length) {
+      link = link.slice(0, -1);
+    } else {
+      return link;
+    }
+  }
+}
+
+function linkElement(text) {
+  const url = /^www\./i.test(text) ? "https://" + text : text;
+  const a = document.createElement("a");
+  a.className = "link";
+  a.href = url;
+  a.textContent = text;
+  a.title = url;
+  // La ventana no navega: LanChat lo abre en el navegador predeterminado.
+  const open = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    request("POST", "/api/open-link", { url }).catch((err) => showBanner(err.message, 5000));
+  };
+  a.addEventListener("click", open);
+  a.addEventListener("auxclick", (e) => e.button === 1 && open(e));
+  return a;
 }
 
 // quoteText es lo que se muestra de un mensaje citado: su texto o, de un
@@ -3474,6 +3537,11 @@ function connectEvents() {
   es.addEventListener("reload", reloadAll);
 
   es.addEventListener("focus", () => window.focus());
+  // Clic en la notificación de un mensaje (Windows) con la ventana abierta.
+  es.addEventListener("openchat", (e) => {
+    window.focus();
+    window.lanchatOpen(JSON.parse(e.data).chat);
+  });
   es.addEventListener("update", (e) => updateChanged(JSON.parse(e.data)));
 
   // El desinstalador cerró LanChat: la ventana se cierra para soltar su perfil.

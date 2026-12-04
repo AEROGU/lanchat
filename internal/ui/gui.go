@@ -113,13 +113,13 @@ func RunGUI(o Options) error {
 	srv.OnQuit = systray.Quit
 	srv.OnUnreadChanged = g.setUnread
 	srv.OnLanguageChanged = g.languageChanged
-	g.notifier = newNotifier(iconPath, g.show, o.Log)
+	g.notifier = newNotifier(iconPath, g.showChat, o.Log)
 	if runtime.GOOS == "windows" {
 		srv.Updates = &UpdatePlatform{
 			Asset:   update.ZipName,
 			Dir:     filepath.Join(os.TempDir(), "LanChat-update"),
 			Install: g.installUpdate,
-			Notify:  func(title, body string) { go g.notifier.notify(title, body) },
+			Notify:  func(title, body string) { go g.notifier.notify(title, body, "") },
 		}
 	}
 	if total, err := a.TotalUnread(context.Background()); err == nil {
@@ -203,8 +203,15 @@ func (g *gui) onTrayReady(hidden bool) {
 }
 
 // show trae al frente la ventana o la abre si no hay ninguna.
-func (g *gui) show() {
+func (g *gui) show() { g.showChat("") }
+
+// showChat es show abriendo además esa conversación (la de la notificación
+// en la que se hizo clic; "" = la que esté abierta).
+func (g *gui) showChat(chat string) {
 	if g.srv.HasWindow() {
+		if chat != "" {
+			g.srv.OpenChat(chat)
+		}
 		if !focusWindow() {
 			g.srv.Focus()
 		}
@@ -217,7 +224,7 @@ func (g *gui) show() {
 	}
 	g.lastOpen = time.Now()
 	g.mu.Unlock()
-	if err := openWindow(g.srv.LaunchURL(), g.profileDir); err != nil {
+	if err := openWindow(g.srv.LaunchChatURL(chat), g.profileDir); err != nil {
 		g.log.Error("abriendo la ventana", "err", err)
 	}
 }
@@ -268,7 +275,7 @@ func (g *gui) applyTray(unread int) {
 
 func (g *gui) maybeNotify(ctx context.Context, ev any) {
 	if n, ok := g.srv.Notification(ctx, ev); ok {
-		go g.notifier.notify(n.Title, n.Body)
+		go g.notifier.notify(n.Title, n.Body, n.Chat)
 	}
 }
 

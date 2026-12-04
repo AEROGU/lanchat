@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"log/slog"
+	"net/url"
 
 	"git.sr.ht/~jackmordaunt/go-toast/v2"
 	"golang.org/x/sys/windows/registry"
@@ -23,8 +24,9 @@ type notifier struct {
 	iconPath string
 }
 
-// newNotifier prepara las notificaciones; onClick se llama al hacer clic en una.
-func newNotifier(iconPath string, onClick func(), log *slog.Logger) *notifier {
+// newNotifier prepara las notificaciones; onClick se llama al hacer clic en
+// una, con la conversación que se pasó a notify ("" si ninguna).
+func newNotifier(iconPath string, onClick func(chat string), log *slog.Logger) *notifier {
 	forgetStaleIcon(iconPath)
 	if err := toast.SetAppData(toast.AppData{
 		AppID:    appUserModelID,
@@ -33,17 +35,28 @@ func newNotifier(iconPath string, onClick func(), log *slog.Logger) *notifier {
 	}); err != nil {
 		log.Warn("registrando notificaciones", "err", err)
 	}
-	toast.SetActivationCallback(func(string, []toast.UserData) { onClick() })
+	toast.SetActivationCallback(func(args string, _ []toast.UserData) {
+		chat, err := url.QueryUnescape(args)
+		if err != nil {
+			chat = ""
+		}
+		onClick(chat)
+	})
 	return &notifier{log: log, iconPath: iconPath}
 }
 
-func (n *notifier) notify(title, body string) {
+// notify muestra una notificación; al hacer clic en ella se abre chat (el ID
+// del contacto o "room:" + el de la sala; "" = solo la ventana).
+func (n *notifier) notify(title, body, chat string) {
 	t := toast.Notification{
 		AppID: appUserModelID,
 		Title: title,
 		Body:  body,
 		Icon:  n.iconPath,
 		Audio: toast.IM,
+		// Va en un atributo del XML sin escapar: QueryEscape no deja ni
+		// comillas ni < > &.
+		ActivationArguments: url.QueryEscape(chat),
 	}
 	if err := t.Push(); err != nil {
 		n.log.Warn("mostrando notificación", "err", err)

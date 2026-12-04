@@ -24,6 +24,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -330,6 +331,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/open", s.handleOpen)
 	mux.HandleFunc("POST /api/quit", s.handleQuit)
 	mux.HandleFunc("POST /api/open-repository", s.handleOpenRepository)
+	mux.HandleFunc("POST /api/open-link", s.handleOpenLink)
 	mux.HandleFunc("POST /api/files/pick", s.handlePickFiles)
 	mux.HandleFunc("POST /api/files/pick-folder", s.handlePickFolder)
 	mux.HandleFunc("POST /api/files/open-dir", s.handleOpenDir)
@@ -382,7 +384,11 @@ func (s *Server) guard(next http.Handler) http.Handler {
 				Name: s.cookieName(), Value: s.token, Path: "/",
 				HttpOnly: true, SameSite: http.SameSiteStrictMode,
 			})
-			http.Redirect(w, r, "/", http.StatusSeeOther)
+			to := "/"
+			if chat := r.URL.Query().Get(openParam); chat != "" {
+				to += "#" + openParam + "=" + url.QueryEscape(chat)
+			}
+			http.Redirect(w, r, to, http.StatusSeeOther)
 			return
 		}
 		if !s.authorized(r) {
