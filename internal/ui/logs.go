@@ -42,11 +42,11 @@ func (s *Server) handleOpenLog(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s.Shell == nil:
 		err = openPath(path)
-	case s.Shell.ShareFiles == nil || s.Shell.ShareDir == "":
+	case s.Shell.ShareFiles == nil || s.ShareDir == "":
 		err = errNoShare
 	default:
 		var copyPath string
-		if copyPath, err = copyLogForShare(path, filepath.Join(s.Shell.ShareDir, "registro")); err == nil {
+		if copyPath, err = copyLogForShare(path, filepath.Join(s.ShareDir, "registro")); err == nil {
 			err = s.Shell.ShareFiles([]string{copyPath})
 		}
 	}

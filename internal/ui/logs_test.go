@@ -41,8 +41,8 @@ func TestShareLogOnAndroid(t *testing.T) {
 			OpenFile:   func(string) error { return nil },
 			OpenURL:    func(string) error { return nil },
 			ShareFiles: func(p []string) error { shared = slices.Clone(p); return nil },
-			ShareDir:   shareDir,
 		}
+		s.ShareDir = shareDir
 	})
 	b.logPath = logPath
 	c := loggedClient(t, s)
